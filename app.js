@@ -7,6 +7,9 @@
       title: "Karaoke Game",
       tagline: "Draw a word. Find a song. Sing it!",
       rules: "Rules",
+      settings: "Settings",
+      adultWords: "Not-for-kids words",
+      adultWordsHint: "Mix vulgar and cheeky words into the deck",
       cardLang: "Card language",
       langEn: "English",
       langHu: "Magyar",
@@ -40,6 +43,9 @@
       title: "Karaoke játék",
       tagline: "Húzz egy szót. Találj egy dalt. Énekeld!",
       rules: "Szabályok",
+      settings: "Beállítások",
+      adultWords: "Nem gyerekeknek való szavak",
+      adultWordsHint: "Vulgáris és pikáns szavak is kerülnek a pakliba",
       cardLang: "Kártyák nyelve",
       langEn: "English",
       langHu: "Magyar",
@@ -140,7 +146,7 @@
   const STORE_KEY = "grab-the-mic-v1";
   const defaultLang = (navigator.language || "").toLowerCase().startsWith("hu") ? "hu" : "en";
 
-  let settings = { uiLang: defaultLang, cardLang: defaultLang, mode: "free", players: [] };
+  let settings = { uiLang: defaultLang, cardLang: defaultLang, mode: "free", players: [], adultWords: false };
   let game = null; // { mode, players, deck, pos, current, revealed, drawn, scores, round }
 
   try {
@@ -179,6 +185,7 @@
     document.documentElement.lang = settings.uiLang;
     document.title = t("title");
     $$("[data-i18n]").forEach((el) => (el.textContent = t(el.dataset.i18n)));
+    $$("[data-i18n-label]").forEach((el) => el.setAttribute("aria-label", t(el.dataset.i18nLabel)));
     $("#player-name").placeholder = t("playerPh");
     renderSetup();
     if (game) renderGame();
@@ -254,6 +261,18 @@
   $("#btn-start").addEventListener("click", () => { newGame(); go("game"); });
   $("#btn-resume").addEventListener("click", () => go("game"));
 
+  /* ================= settings ================= */
+  $("#btn-settings").addEventListener("click", () => {
+    $("#adult-words").checked = settings.adultWords;
+    openSheet("#sheet-settings");
+  });
+  $("#adult-words").addEventListener("change", (e) => {
+    settings.adultWords = e.target.checked;
+    if (game) syncAdultWords();
+    save();
+  });
+  $("#btn-close-settings").addEventListener("click", closeSheets);
+
   /* ================= rules screen ================= */
   let rulesLang = settings.uiLang;
   const syncRulesSeg = bindSeg($("#rules-lang"), () => rulesLang, (v) => { rulesLang = v; renderRules(); });
@@ -272,12 +291,34 @@
     return arr;
   }
 
+  // Cards are ids: a WORDS index, or "a" + an ADULT_WORDS index.
+  const ADULT_IDS = ADULT_WORDS.map((_, i) => `a${i}`);
+  const isAdult = (id) => typeof id === "string";
+  const wordFor = (id) => (isAdult(id) ? ADULT_WORDS[+id.slice(1)] : WORDS[id]);
+  const freshDeck = () =>
+    shuffle([...WORDS.map((_, i) => i), ...(settings.adultWords ? ADULT_IDS : [])]);
+
+  // make a game in progress follow the setting, leaving already drawn cards alone
+  function syncAdultWords() {
+    const drawn = game.deck.slice(0, game.pos);
+    const left = game.deck.slice(game.pos).filter((id) => !isAdult(id));
+    if (settings.adultWords) {
+      left.push(...ADULT_IDS.filter((id) => !drawn.includes(id)));
+      shuffle(left);
+    } else if (isAdult(game.current)) {
+      // don't show it again on resume
+      game.current = null;
+      game.revealed = false;
+    }
+    game.deck = [...drawn, ...left];
+  }
+
   function newGame() {
     const scoring = settings.mode === "score";
     game = {
       mode: settings.mode,
       players: scoring ? [...settings.players] : [],
-      deck: shuffle(WORDS.map((_, i) => i)),
+      deck: freshDeck(),
       pos: 0,
       current: null,
       revealed: false,
@@ -292,7 +333,7 @@
     if (game.pos >= game.deck.length) {
       // deck used up: reshuffle, but don't repeat the last card right away
       const last = game.current;
-      game.deck = shuffle(WORDS.map((_, i) => i));
+      game.deck = freshDeck();
       if (game.deck[0] === last) game.deck.push(game.deck.shift());
       game.pos = 0;
     }
@@ -347,7 +388,7 @@
   $("#btn-draw").addEventListener("click", draw);
 
   function cardSides() {
-    const w = WORDS[game.current];
+    const w = wordFor(game.current);
     if (!w) return null;
     const lang = settings.cardLang;
     if (lang === "both") return { bottom: [w.en, "EN"], top: [w.hu, "HU"] };

@@ -6,5 +6,5 @@ A phone party game. Put something mic-shaped on the table (a deodorant, a toilet
 
 - Cards in English, Hungarian, or both (one language facing each end of the table)
 - Optional scorekeeping: +1 for the one player who sings it right, −1 for anyone who messes up
-- 302 English–Hungarian word pairs in `words.js`
+- 1265 English–Hungarian word pairs in `words.js`, plus 137 not-for-kids ones in `words-adult.js` (off by default, toggle in Settings)
 - Plain HTML/CSS/JS, no build step: open `index.html` to run it locally
