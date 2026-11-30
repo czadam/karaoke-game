@@ -492,15 +492,89 @@
 
   $$("#sheet-score [data-delta]").forEach((b) =>
     b.addEventListener("click", () => {
-      setRoundScore(scoringPlayer, +b.dataset.delta);
-      vibrate(+b.dataset.delta > 0 ? 20 : [20, 40, 20]);
+      const delta = +b.dataset.delta;
+      const newPoint = delta === 1 && game.round[scoringPlayer] !== 1;
+      setRoundScore(scoringPlayer, delta);
+      vibrate(delta > 0 ? 20 : [20, 40, 20]);
       closeSheets();
+      if (newPoint) fireConfetti();
     })
   );
   $("#btn-clear-round").addEventListener("click", () => {
     setRoundScore(scoringPlayer, null);
     closeSheets();
   });
+
+  /* ---------- confetti ---------- */
+  const CONFETTI_COLORS = ["#ff4f8b", "#ffb84f", "#2fd38a", "#7c4dff", "#4fc3ff", "#fffaf0"];
+  let confetti = [];
+  let confettiRunning = false;
+
+  function fireConfetti() {
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+    const canvas = $("#confetti");
+    const W = window.innerWidth;
+    const H = window.innerHeight;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = W * dpr;
+    canvas.height = H * dpr;
+    canvas.hidden = false;
+    const ctx = canvas.getContext("2d");
+    ctx.scale(dpr, dpr);
+
+    // one burst from each bottom corner, aimed up and inwards
+    for (let i = 0; i < 180; i++) {
+      const side = i % 2 ? 1 : -1;
+      const speed = Math.sqrt(H) * (24 + Math.random() * 46); // px/s
+      const angle = Math.PI / 2 + side * (Math.random() * 0.6 - 0.1);
+      confetti.push({
+        x: side > 0 ? W : 0,
+        y: H * 0.85,
+        vx: Math.cos(angle) * speed,
+        vy: -Math.sin(angle) * speed,
+        w: 6 + Math.random() * 6,
+        h: 8 + Math.random() * 8,
+        rot: Math.random() * Math.PI * 2,
+        spin: (Math.random() - 0.5) * 12,
+        flip: Math.random() * Math.PI * 2,
+        color: CONFETTI_COLORS[i % CONFETTI_COLORS.length],
+        age: 0,
+        life: 2 + Math.random(),
+      });
+    }
+    if (confettiRunning) return; // the running loop picks up the new pieces
+    confettiRunning = true;
+
+    let last = performance.now();
+    const frame = (now) => {
+      const dt = Math.min(Math.max(now - last, 0) / 1000, 0.05);
+      last = now;
+      const height = window.innerHeight;
+      ctx.clearRect(0, 0, window.innerWidth, height);
+      confetti = confetti.filter((p) => p.age < p.life && p.y < height + 30);
+      confetti.forEach((p) => {
+        p.age += dt;
+        const drag = Math.exp(-1.2 * dt);
+        p.vx *= drag;
+        p.vy = p.vy * drag + 900 * dt;
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.rot += p.spin * dt;
+        p.flip += 9 * dt;
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, Math.min(1, (p.life - p.age) / 0.5));
+        ctx.translate(p.x, p.y);
+        ctx.rotate(p.rot);
+        ctx.scale(1, Math.cos(p.flip)); // tumble
+        ctx.fillStyle = p.color;
+        ctx.fillRect(-p.w / 2, -p.h / 2, p.w, p.h);
+        ctx.restore();
+      });
+      if (confetti.length) requestAnimationFrame(frame);
+      else { confettiRunning = false; canvas.hidden = true; }
+    };
+    requestAnimationFrame(frame);
+  }
 
   /* ---------- scoreboard ---------- */
   $("#btn-scoreboard").addEventListener("click", () => {
