@@ -651,6 +651,15 @@
   });
 
   /* ================= boot ================= */
+  // a saved game can point past the end of a list that has since got shorter
+  if (game) {
+    const drawn = game.deck.slice(0, game.pos);
+    game.deck = [...drawn, ...game.deck.slice(game.pos).filter(wordFor)];
+    if (game.current != null && !wordFor(game.current)) {
+      game.current = null;
+      game.revealed = false;
+    }
+  }
   applyI18n();
   route();
 })();

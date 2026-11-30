@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Word editor</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📝</text></svg>" />
+<style>
+  :root {
+    --bg: #16111f; --bg2: #221a30; --surface: #2c2240; --line: #3d3157;
+    --text: #f6f1ff; --muted: #a99cc4; --accent: #ff4f8b; --warn: #ffb84f; --minus: #ff7a7a;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  button, input, select { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+  header { position: sticky; top: 0; z-index: 2; background: var(--bg2); border-bottom: 1px solid var(--line); }
+  .wrap { max-width: 1000px; margin: 0 auto; padding: 0 16px; }
+  .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding-top: 12px; padding-bottom: 12px; }
+  h1 { font-size: 1.1rem; margin: 0 8px 0 0; }
+  #search { flex: 1 1 200px; min-width: 0; }
+  #search, select { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+  .btn { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 8px 14px; font-weight: 600; }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #2b0614; }
+  .btn:disabled { opacity: .4; cursor: default; }
+  #status { color: var(--muted); padding-bottom: 10px; font-size: .9rem; min-height: 1.4em; }
+  #status.error { color: var(--minus); }
+
+  .row, .cols { display: grid; grid-template-columns: 1fr 1fr 92px; gap: 10px; align-items: center; }
+  .cols { color: var(--muted); font-size: .8rem; font-weight: 700; padding-bottom: 8px; }
+  .section { margin: 22px 0 6px; font-size: .85rem; color: var(--warn); font-weight: 700; }
+  .row { padding: 3px 0; }
+  .row input { width: 100%; min-width: 0; background: transparent; border: 1px solid transparent; border-radius: 8px; padding: 7px 10px; }
+  .row:hover input { border-color: var(--line); }
+  .row input:focus { background: var(--bg2); border-color: var(--accent); outline: none; }
+  .row input.edited { background: #4a3a17; border-color: var(--warn); }
+  .row input.dup { border-color: var(--minus); }
+  .row input.empty { border-color: var(--minus); background: #4a1a24; }
+  .row.removed input { text-decoration: line-through; color: var(--muted); opacity: .6; }
+  .row button { background: none; border: 1px solid transparent; border-radius: 8px; color: var(--muted); padding: 6px 8px; }
+  .row button:hover { border-color: var(--line); color: var(--text); }
+  [hidden] { display: none !important; }
+  #none { color: var(--muted); padding: 40px 0; text-align: center; }
+  main { padding-bottom: 60px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <div class="bar">
+      <h1>Word editor</h1>
+      <input id="search" type="search" placeholder="Search either language" aria-label="Search" />
+      <select id="list" aria-label="List">
+        <option value="">Both lists</option>
+        <option value="main">Main words</option>
+        <option value="adult">Not for kids</option>
+      </select>
+      <select id="show" aria-label="Show">
+        <option value="">All words</option>
+        <option value="edited">Edited</option>
+        <option value="removed">Removed</option>
+        <option value="dup">Duplicates</option>
+      </select>
+      <button class="btn" id="discard" disabled>Discard</button>
+      <button class="btn primary" id="save" disabled>Save</button>
+    </div>
+    <div id="status" role="status">Loading…</div>
+    <div class="cols"><span>English</span><span>Magyar</span><span></span></div>
+  </div>
+</header>
+<main class="wrap">
+  <div id="rows"></div>
+  <p id="none" hidden>No words match.</p>
+</main>
+
+<script>
+  const $ = (s) => document.querySelector(s);
+  const LISTS = { main: "Main words", adult: "Not for kids" };
+  // search ignores case and accents, so "szerelem" and "o" → "ő" both work
+  const fold = (s) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+  const key = (s) => s.trim().replace(/\s+/g, " ").toLowerCase();
+
+  let data = {};      // what's on disk: list → { file, hash }
+  let rows = [];      // { list, line, orig: {en, hu}, en, hu, removed, el, inputs, btn, dups }
+  let sections = [];  // { el, rows }
+  let saving = false;
+
+  const isEdited = (r) => key2(r.en) !== r.orig.en || key2(r.hu) !== r.orig.hu;
+  const key2 = (s) => s.trim().replace(/\s+/g, " ");
+  const isEmpty = (r) => !r.removed && (!key2(r.en) || !key2(r.hu));
+
+  async function load(message) {
+    const res = await fetch("/api/words");
+    if (!res.ok) throw new Error((await res.json()).error);
+    data = await res.json();
+    build();
+    refresh(message);
+  }
+
+  function build() {
+    rows = [];
+    sections = [];
+    const root = document.createDocumentFragment();
+    for (const list of Object.keys(LISTS)) {
+      let section = null;
+      for (const src of data[list].rows) {
+        const title = LISTS[list] + (src.section ? " · " + src.section : "");
+        if (!section || section.title !== title) {
+          const el = document.createElement("h2");
+          el.className = "section";
+          el.textContent = title;
+          root.append(el);
+          section = { title, el, rows: [] };
+          sections.push(section);
+        }
+        const r = { list, line: src.line, orig: { en: src.en, hu: src.hu }, en: src.en, hu: src.hu, removed: false };
+        r.el = document.createElement("div");
+        r.el.className = "row";
+        r.inputs = {};
+        for (const lang of ["en", "hu"]) {
+          const input = document.createElement("input");
+          input.value = r[lang];
+          input.maxLength = 60;
+          input.lang = lang;
+          input.spellcheck = false;
+          input.setAttribute("aria-label", lang === "en" ? "English" : "Magyar");
+          input.addEventListener("input", () => { r[lang] = input.value; refresh(); });
+          input.addEventListener("keydown", (e) => onKey(e, r, lang));
+          r.inputs[lang] = input;
+          r.el.append(input);
+        }
+        r.btn = document.createElement("button");
+        r.btn.addEventListener("click", () => { onButton(r); });
+        r.el.append(r.btn);
+        root.append(r.el);
+        rows.push(r);
+        section.rows.push(r);
+      }
+    }
+    $("#rows").replaceChildren(root);
+  }
+
+  // one button per row: remove, or undo whatever was done to the row
+  function onButton(r) {
+    if (r.removed || isEdited(r)) {
+      r.removed = false;
+      for (const lang of ["en", "hu"]) r.inputs[lang].value = r[lang] = r.orig[lang];
+    } else {
+      r.removed = true;
+    }
+    refresh();
+  }
+
+  function onKey(e, r, lang) {
+    if (e.key === "Escape") {
+      r.inputs[lang].value = r[lang] = r.orig[lang];
+      refresh();
+    } else if (["Enter", "ArrowDown", "ArrowUp"].includes(e.key)) {
+      if (e.isComposing) return;
+      e.preventDefault();
+      const visible = rows.filter((x) => !x.el.hidden);
+      const next = visible[visible.indexOf(r) + (e.key === "ArrowUp" ? -1 : 1)];
+      if (next) { next.inputs[lang].focus(); next.inputs[lang].select(); }
+    }
+  }
+
+  function refresh(message) {
+    const seen = { en: new Map(), hu: new Map() };
+    for (const r of rows) {
+      if (r.removed) continue;
+      for (const lang of ["en", "hu"]) {
+        const k = key(r[lang]);
+        if (k) seen[lang].set(k, (seen[lang].get(k) ?? 0) + 1);
+      }
+    }
+    for (const r of rows) {
+      r.dups = {};
+      for (const lang of ["en", "hu"]) {
+        r.dups[lang] = !r.removed && seen[lang].get(key(r[lang])) > 1;
+        const c = r.inputs[lang].classList;
+        c.toggle("edited", !r.removed && key2(r[lang]) !== r.orig[lang]);
+        c.toggle("dup", r.dups[lang]);
+        c.toggle("empty", !r.removed && !key2(r[lang]));
+        r.inputs[lang].readOnly = r.removed;
+        r.inputs[lang].title = r.dups[lang] ? "This word is in the lists more than once" : "";
+      }
+      r.el.classList.toggle("removed", r.removed);
+      const label = r.removed || isEdited(r) ? "Undo" : "Remove";
+      r.btn.textContent = label;
+      r.btn.setAttribute("aria-label", `${label} ${r.orig.en}`);
+    }
+    filter();
+
+    const edited = rows.filter((r) => !r.removed && isEdited(r)).length;
+    const removed = rows.filter((r) => r.removed).length;
+    const empty = rows.filter(isEmpty).length;
+    const dups = rows.filter((r) => r.dups.en || r.dups.hu).length;
+    $("#save").disabled = saving || !(edited || removed) || empty > 0;
+    $("#discard").disabled = saving || !(edited || removed || empty);
+    const count = (list) => rows.filter((r) => r.list === list && !r.removed).length;
+    const parts = [`${count("main")} main + ${count("adult")} not for kids`];
+    if (edited) parts.push(`${edited} edited`);
+    if (removed) parts.push(`${removed} removed`);
+    if (dups) parts.push(`${dups} duplicates`);
+    if (empty) parts.push(`${empty} empty: fill in or remove before saving`);
+    if (message) parts.unshift(message);
+    setStatus(parts.join(" · "), empty > 0);
+  }
+
+  function setStatus(text, error) {
+    $("#status").textContent = text;
+    $("#status").classList.toggle("error", !!error);
+  }
+
+  function filter() {
+    const q = fold($("#search").value.trim());
+    const list = $("#list").value;
+    const show = $("#show").value;
+    let any = false;
+    for (const r of rows) {
+      const ok =
+        (!list || r.list === list) &&
+        (!q || fold(r.en).includes(q) || fold(r.hu).includes(q) || r.el.contains(document.activeElement)) &&
+        (!show ||
+          (show === "edited" && !r.removed && isEdited(r)) ||
+          (show === "removed" && r.removed) ||
+          (show === "dup" && (r.dups.en || r.dups.hu)) ||
+          (r.el.contains(document.activeElement) && document.activeElement.tagName === "INPUT"));
+      r.el.hidden = !ok;
+      any ||= ok;
+    }
+    for (const s of sections) s.el.hidden = s.rows.every((r) => r.el.hidden);
+    $("#none").hidden = any;
+  }
+
+  async function save() {
+    if ($("#save").disabled) return;
+    const body = {};
+    for (const r of rows) {
+      if (!r.removed && !isEdited(r)) continue;
+      const b = (body[r.list] ??= { hash: data[r.list].hash, edits: [], removed: [] });
+      if (r.removed) b.removed.push(r.line);
+      else b.edits.push({ line: r.line, en: r.en, hu: r.hu });
+    }
+    saving = true;
+    document.body.inert = true; // no typing while the save is in flight
+    refresh();
+    try {
+      const res = await fetch("/api/save", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      if (!res.ok) throw new Error((await res.json()).error);
+      const y = scrollY;
+      saving = false;
+      await load("Saved");
+      scrollTo(0, y);
+    } catch (err) {
+      saving = false;
+      refresh();
+      setStatus(err instanceof TypeError ? "Couldn't reach the server. Is it still running? Your changes are still on this page." : err.message, true);
+    } finally {
+      document.body.inert = false;
+    }
+  }
+
+  $("#save").addEventListener("click", save);
+  $("#discard").addEventListener("click", () => {
+    if (!confirm("Discard all unsaved changes?")) return;
+    for (const r of rows) {
+      r.removed = false;
+      for (const lang of ["en", "hu"]) r.inputs[lang].value = r[lang] = r.orig[lang];
+    }
+    refresh();
+  });
+  for (const id of ["#search", "#list", "#show"]) $(id).addEventListener("input", filter);
+  addEventListener("keydown", (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key === "s") { e.preventDefault(); save(); }
+  });
+  addEventListener("beforeunload", (e) => {
+    if (rows.some((r) => r.removed || isEdited(r))) e.preventDefault();
+  });
+
+  load().catch((err) => setStatus("Couldn't load the words: " + err.message, true));
+</script>
+</body>
+</html>
